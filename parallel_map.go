@@ -11,22 +11,16 @@ import (
 // input order. The shared queue admits up to 2*n values awaiting delivery.
 // f must be safe to call concurrently, and input values must remain valid while
 // the upstream produces more values. On early stop, the iteration waits for
-// active calls to f to return. For n == 1 it behaves like Map.
+// active calls to f to return. For n == 1 it behaves like Map(Plain(f)).
 // It panics if n is less than one.
 func (p Pipeline[T]) ParallelMap[R any](n int, f func(T) R) Pipeline[R] {
-	if n == 1 {
-		return p.Map(f)
-	}
 	return parallelMapStage(p, n, true, func(context.Context) func(T) R { return f })
 }
 
 // ParallelMapUnordered applies f like ParallelMap and yields results as workers
-// publish them. With n == 1 it behaves like Map. On early stop, it waits for
-// active calls to f to return.
+// publish them. With n == 1 it behaves like Map(Plain(f)). On early stop, it
+// waits for active calls to f to return.
 func (p Pipeline[T]) ParallelMapUnordered[R any](n int, f func(T) R) Pipeline[R] {
-	if n == 1 {
-		return p.Map(f)
-	}
 	return parallelMapStage(p, n, false, func(context.Context) func(T) R { return f })
 }
 

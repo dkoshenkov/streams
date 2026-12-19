@@ -62,7 +62,7 @@ func TestTryCollectCancelsParallelMapUnorderedContext(t *testing.T) {
 				}
 				return streams.Result[int]{Err: failure}
 			}
-		}).Map(func(result streams.Result[int]) streams.Result[int] {
+		}).Map(func(_ context.Context, result streams.Result[int]) streams.Result[int] {
 		if result.Value == 1 && result.Err == nil {
 			close(successSeen)
 		}

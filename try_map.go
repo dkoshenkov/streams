@@ -11,7 +11,7 @@ type Result[T any] struct {
 // TryMap applies f to each input and yields its result, including any error.
 // An error is yielded as a value and iteration can continue.
 func (p Pipeline[T]) TryMap[R any](f func(T) (R, error)) Pipeline[Result[R]] {
-	return p.Map(func(v T) Result[R] {
+	return p.Map(func(_ context.Context, v T) Result[R] {
 		value, err := f(v)
 		return Result[R]{Value: value, Err: err}
 	})

@@ -62,25 +62,26 @@ func BenchmarkPipeline(b *testing.B) {
 			ctx := context.Background()
 			source := streams.From(slices.Values(input))
 			filtered := source.Pipeline().Filter(keep)
-			mapped := filtered.Map(mapValue)
+			mapWithContext := streams.Plain(mapValue)
+			mapped := filtered.Map(mapWithContext)
 			variants := []struct {
 				name string
 				seq  streams.Stream[uint64]
 			}{
 				{"stream", source.Filter(keep).Map(mapValue)},
 				{"pipeline", mapped.Seq(ctx)},
-				{"async-after-filter", filtered.Async().Map(mapValue).Seq(ctx)},
+				{"async-after-filter", filtered.Async().Map(mapWithContext).Seq(ctx)},
 				{"async-after-map", mapped.Async().Seq(ctx)},
-				{"async-after-both", filtered.Async().Map(mapValue).Async().Seq(ctx)},
-				{"buffer16-after-filter", filtered.Buffer(16).Map(mapValue).Seq(ctx)},
-				{"batch8-async", filtered.Batch(8).Async().FlatMap(slices.Values).Map(mapValue).Seq(ctx)},
-				{"batch32-async", filtered.Batch(32).Async().FlatMap(slices.Values).Map(mapValue).Seq(ctx)},
-				{"batch128-async", filtered.Batch(128).Async().FlatMap(slices.Values).Map(mapValue).Seq(ctx)},
-				{"batch32-sync", filtered.Batch(32).FlatMap(slices.Values).Map(mapValue).Seq(ctx)},
+				{"async-after-both", filtered.Async().Map(mapWithContext).Async().Seq(ctx)},
+				{"buffer16-after-filter", filtered.Buffer(16).Map(mapWithContext).Seq(ctx)},
+				{"batch8-async", filtered.Batch(8).Async().FlatMap(slices.Values).Map(mapWithContext).Seq(ctx)},
+				{"batch32-async", filtered.Batch(32).Async().FlatMap(slices.Values).Map(mapWithContext).Seq(ctx)},
+				{"batch128-async", filtered.Batch(128).Async().FlatMap(slices.Values).Map(mapWithContext).Seq(ctx)},
+				{"batch32-sync", filtered.Batch(32).FlatMap(slices.Values).Map(mapWithContext).Seq(ctx)},
 				{"batch8-after-map", mapped.Batch(8).Async().FlatMap(slices.Values).Seq(ctx)},
 				{"batch32-after-map", mapped.Batch(32).Async().FlatMap(slices.Values).Seq(ctx)},
 				{"buffer16-after-map", mapped.Buffer(16).Seq(ctx)},
-				{"buffer16-after-both", filtered.Buffer(16).Map(mapValue).Buffer(16).Seq(ctx)},
+				{"buffer16-after-both", filtered.Buffer(16).Map(mapWithContext).Buffer(16).Seq(ctx)},
 				{"parallel-map-2", filtered.ParallelMap(2, mapValue).Seq(ctx)},
 				{"parallel-map-4", filtered.ParallelMap(4, mapValue).Seq(ctx)},
 				{"parallel-map-unordered-2", filtered.ParallelMapUnordered(2, mapValue).Seq(ctx)},

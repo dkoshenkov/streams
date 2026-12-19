@@ -5,11 +5,77 @@ import (
 	"context"
 	"iter"
 	"runtime"
+	"slices"
 )
 
 // Pipeline is a lazy stream with optional asynchronous boundaries.
 type Pipeline[T any] struct {
 	build func(context.Context) Stream[T]
+}
+
+// Stage builds an output pipeline for one iteration without consuming its input.
+type Stage[In, Out any] func(context.Context, Pipeline[In]) Pipeline[Out]
+
+// Plain adapts a function without a context for Pipeline.Map or Pipeline.AddStage.
+// Cancellation cannot interrupt a call to f that is already in progress.
+func Plain[In, Out any](f func(In) Out) func(context.Context, In) Out {
+	return func(_ context.Context, v In) Out { return f(v) }
+}
+
+// AddStage calls stage once when each iteration reaches it. The optional
+// local context limits the stage and its input as in WithContext.
+// The stage context is canceled when the stage finishes or stops early.
+// It panics if more than one local context is supplied.
+func (p Pipeline[T]) AddStage[R any](stage Stage[T, R], local ...context.Context) Pipeline[R] {
+	out := Pipeline[R]{build: func(ctx context.Context) Stream[R] {
+		return stage(ctx, p).build(ctx)
+	}}
+	switch len(local) {
+	case 0:
+		return Pipeline[R]{build: out.Seq}
+	case 1:
+		return out.withContext(local[0])
+	default:
+		panic("streams: AddStage accepts at most one local context")
+	}
+}
+
+// WithContext lets local stop stage and its input without canceling downstream
+// stages. Each iteration inherits the values and cancellation of its pipeline
+// context and uses the earlier of the two deadlines.
+func WithContext[In, Out any](local context.Context, stage Stage[In, Out]) Stage[In, Out] {
+	// AddStage gets the iteration context when the returned pipeline runs.
+	return Plain(func(in Pipeline[In]) Pipeline[Out] {
+		return in.AddStage(stage, local)
+	})
+}
+
+func (p Pipeline[T]) withContext(local context.Context) Pipeline[T] {
+	return Pipeline[T]{build: func(parent context.Context) Stream[T] {
+		return func(yield func(T) bool) {
+			if local.Err() != nil || parent.Err() != nil {
+				return
+			}
+			ctx, cancel := context.WithCancelCause(parent)
+			defer cancel(nil)
+			if deadline, ok := local.Deadline(); ok {
+				var release context.CancelFunc
+				ctx, release = context.WithDeadline(ctx, deadline)
+				defer release()
+			}
+			stop := context.AfterFunc(local, func() {
+				// Let the deadline timer report DeadlineExceeded.
+				if local.Err() != context.DeadlineExceeded {
+					cancel(context.Cause(local))
+				}
+			})
+			defer stop()
+			p.Seq(ctx)(func(v T) bool {
+				// AfterFunc is asynchronous, even when yield itself cancels local.
+				return local.Err() == nil && yield(v) && local.Err() == nil
+			})
+		}
+	}}
 }
 
 // Pipeline starts a pipeline from s. Use FromContext for sources that need
@@ -139,9 +205,10 @@ func (p Pipeline[T]) Filter(keep func(T) bool) Pipeline[T] {
 	return pipelineOp(p, func(s Stream[T]) Stream[T] { return s.Filter(keep) })
 }
 
-// Map applies f to each value.
-func (p Pipeline[T]) Map[R any](f func(T) R) Pipeline[R] {
-	return pipelineOp(p, func(s Stream[T]) Stream[R] { return s.Map(f) })
+// Map applies f sequentially with the mapping stage's context.
+// It starts no worker goroutines. Use Plain for a function without a context.
+func (p Pipeline[T]) Map[R any](f func(context.Context, T) R) Pipeline[R] {
+	return p.ParallelMapContext(1, f)
 }
 
 // FilterMap yields the result of f for each value where f returns true.
@@ -179,9 +246,34 @@ func (p Pipeline[T]) DistinctBy[K comparable](key func(T) K) Pipeline[T] {
 }
 
 // SortedBy yields values in ascending key order, preserving ties.
-// Each iteration reads the entire input before yielding the first value.
+// Each iteration reads the entire input, then computes each key once.
 func (p Pipeline[T]) SortedBy[K cmp.Ordered](key func(T) K) Pipeline[T] {
-	return pipelineOp(p, func(s Stream[T]) Stream[T] { return s.SortedBy(key) })
+	return Pipeline[T]{build: func(ctx context.Context) Stream[T] {
+		return func(yield func(T) bool) {
+			var items []Entry[K, T]
+			for v := range p.build(ctx) {
+				items = append(items, Entry[K, T]{Value: v})
+			}
+			// Keep user callbacks out of the sort so cancellation can stop them.
+			for i := range items {
+				if ctx.Err() != nil {
+					return
+				}
+				items[i].Key = key(items[i].Value)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			slices.SortStableFunc(items, func(a, b Entry[K, T]) int {
+				return cmp.Compare(a.Key, b.Key)
+			})
+			for _, item := range items {
+				if ctx.Err() != nil || !yield(item.Value) {
+					return
+				}
+			}
+		}
+	}}
 }
 
 // Skip drops the first n values.
