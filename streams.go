@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"iter"
 	"slices"
+	"sort"
 )
 
 // Stream is a sequence of values that can also be consumed with range.
@@ -19,6 +20,12 @@ type Entry[K, V any] struct {
 // From wraps a single-value iterator.
 func From[T any](seq iter.Seq[T]) Stream[T] {
 	return Stream[T](seq)
+}
+
+// FromSlice iterates over items without copying them. Changes to elements of
+// the original slice are visible on subsequent iterations.
+func FromSlice[T any](items []T) Stream[T] {
+	return From(slices.Values(items))
 }
 
 // From2 wraps a two-value iterator as a stream of entries.
@@ -208,8 +215,13 @@ func (s Stream[T]) Find(match func(T) bool) (T, bool) {
 
 // Any reports whether at least one value matches.
 func (s Stream[T]) Any(match func(T) bool) bool {
-	_, ok := s.Find(match)
-	return ok
+	// A direct loop lets the compiler inline nested searches (BenchmarkAnyNested).
+	for v := range s {
+		if match(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // All reports whether every value matches. It returns true for an empty stream.
@@ -311,4 +323,37 @@ func (s Stream[T]) GroupBy[K comparable](key func(T) K) map[K][]T {
 // Collect returns the values in iteration order, or nil for an empty stream.
 func (s Stream[T]) Collect() []T {
 	return slices.Collect(iter.Seq[T](s))
+}
+
+// CollectSortedBy returns a new slice in ascending key order, preserving ties.
+// It calls key once per element in input order and returns nil for an empty stream.
+func (s Stream[T]) CollectSortedBy[K cmp.Ordered](key func(T) K) []T {
+	values := s.Collect()
+	switch len(values) {
+	case 0:
+		return nil
+	case 1:
+		key(values[0])
+		return values
+	}
+	keys := make([]K, len(values))
+	for i, v := range values {
+		keys[i] = key(v)
+	}
+	sort.Stable(&keyedSlice[T, K]{values, keys})
+	return values
+}
+
+// keyedSlice keeps cached keys aligned with the result as it is sorted.
+type keyedSlice[T any, K cmp.Ordered] struct {
+	values []T
+	keys   []K
+}
+
+func (s *keyedSlice[T, K]) Len() int           { return len(s.values) }
+func (s *keyedSlice[T, K]) Less(i, j int) bool { return cmp.Less(s.keys[i], s.keys[j]) }
+
+func (s *keyedSlice[T, K]) Swap(i, j int) {
+	s.values[i], s.values[j] = s.values[j], s.values[i]
+	s.keys[i], s.keys[j] = s.keys[j], s.keys[i]
 }

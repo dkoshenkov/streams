@@ -4,6 +4,7 @@ import (
 	"errors"
 	"iter"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -26,6 +27,23 @@ func TestSources(t *testing.T) {
 	want := []streams.Entry[int, string]{{Key: 42, Value: "Ada"}}
 	if got := streams.From2(maps.All(byID)).Collect(); !slices.Equal(got, want) {
 		t.Fatal(got)
+	}
+}
+
+func TestFromSlice(t *testing.T) {
+	type names []string
+	items := names{"Ada", "Zoe"}
+	s := streams.FromSlice(items)
+	for _, name := range []string{"Amy", "Eve"} {
+		items[0] = name
+		if got := s.Collect(); !slices.Equal(got, items) {
+			t.Fatalf("got %v, want %v", got, items)
+		}
+	}
+	for _, empty := range []names{nil, {}} {
+		if got := streams.FromSlice(empty).Collect(); got != nil {
+			t.Fatalf("empty slice produced %#v", got)
+		}
 	}
 }
 
@@ -122,6 +140,10 @@ func TestFindAnyAll(t *testing.T) {
 		t.Fatalf("Any failed after %d visits", c.visits)
 	}
 	c.visits = 0
+	if s.Any(func(i int) bool { return i < 0 }) || c.visits != 10 {
+		t.Fatalf("Any should exhaust the source on a miss, got %d visits", c.visits)
+	}
+	c.visits = 0
 	if s.All(func(v int) bool { return v < 2 }) || c.visits != 3 {
 		t.Fatalf("All failed after %d visits", c.visits)
 	}
@@ -188,6 +210,52 @@ func TestDistinctAndSortedTraversal(t *testing.T) {
 	c.visits = 0
 	if got := sorted.Take(1).Collect(); !slices.Equal(got, []int{8}) || c.visits != 10 {
 		t.Fatalf("sorted: got %v after %d visits", got, c.visits)
+	}
+}
+
+func TestCollectSortedBy(t *testing.T) {
+	input := []string{"two", "bb", "a", "one", "cc", "d"}
+	original := slices.Clone(input)
+	s := streams.FromSlice(input)
+	for range 2 {
+		var calls []string
+		got := s.CollectSortedBy(func(v string) int {
+			calls = append(calls, v)
+			return len(v)
+		})
+		if !slices.Equal(calls, original) {
+			t.Fatalf("key calls %v, want %v", calls, original)
+		}
+		if want := []string{"a", "d", "bb", "cc", "two", "one"}; !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		got[0] = "changed"
+		if !slices.Equal(input, original) {
+			t.Fatalf("source changed to %v", input)
+		}
+	}
+}
+
+func TestCollectSortedByEmptyAndSingleton(t *testing.T) {
+	calls := 0
+	key := func(v int) int {
+		calls++
+		return v
+	}
+	s := streams.FromSlice([]int{42})
+	if got := s.Take(0).CollectSortedBy(key); got != nil || calls != 0 {
+		t.Fatalf("empty stream returned %#v after %d key calls", got, calls)
+	}
+	if got := s.CollectSortedBy(key); !slices.Equal(got, []int{42}) || calls != 1 {
+		t.Fatalf("singleton returned %v after %d key calls", got, calls)
+	}
+}
+
+func TestCollectSortedByNaN(t *testing.T) {
+	keys := []float64{2, math.NaN(), 1, math.NaN(), 1}
+	got := streams.FromSlice([]int{0, 1, 2, 3, 4}).CollectSortedBy(func(i int) float64 { return keys[i] })
+	if !slices.Equal(got, []int{1, 3, 2, 4, 0}) {
+		t.Fatalf("unexpected order for NaN and equal keys: %v", got)
 	}
 }
 

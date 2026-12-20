@@ -3,7 +3,7 @@
 Ленивые цепочки для стандартных итераторов и конвейеры на каналах для Go 1.27+.
 
 ```go
-emails := streams.From(slices.Values(users)).
+emails := streams.FromSlice(users).
 	Filter(User.IsActive).
 	Map(User.Email).
 	Take(10)
@@ -58,7 +58,7 @@ streams.NewParallelPipe().
 ## Типизированный Pipeline
 
 ```go
-emails := streams.From(slices.Values(users)).
+emails := streams.FromSlice(users).
 	Pipeline().
 	Filter(User.IsActive).
 	Async().
@@ -105,7 +105,7 @@ func activeEmails(in streams.Pipeline[User]) streams.Pipeline[string] {
 ```
 
 ```go
-emails := streams.From(slices.Values(ids)).
+emails := streams.FromSlice(ids).
 	Pipeline().
 	Map(loadUser).
 	AddStage(streams.Plain(activeEmails)).
@@ -128,7 +128,7 @@ loadUsers := func(ctx context.Context, in streams.Pipeline[int]) streams.Pipelin
 loadCtx, stopLoad := context.WithTimeout(ctx, 5*time.Second)
 defer stopLoad()
 
-emails := streams.From(slices.Values(ids)).
+emails := streams.FromSlice(ids).
 	Pipeline().
 	AddStage(loadUsers, loadCtx).
 	Async().
@@ -151,7 +151,7 @@ emails := streams.From(slices.Values(ids)).
 `TryMap` выдаёт `Result[T]` с полями `Value` и `Err` для каждого вызова. Чтобы обработать весь вход, обойди `Seq(ctx)` и проверь `Err` у каждого результата.
 
 ```go
-parsed := streams.From(slices.Values(lines)).Pipeline().TryMap(strconv.Atoi)
+parsed := streams.FromSlice(lines).Pipeline().TryMap(strconv.Atoi)
 numbers, err := streams.TryCollect(ctx, parsed)
 ```
 
@@ -162,17 +162,19 @@ numbers, err := streams.TryCollect(ctx, parsed)
 Для среза `users []User`, словаря `byID map[UserID]User` и дерева с методом `All() iter.Seq[User]`:
 
 ```go
-streams.From(slices.Values(users)) // Stream[User]
+streams.FromSlice(users)           // Stream[User]
 streams.From(maps.Values(byID))    // Stream[User]
 streams.From(maps.Keys(byID))      // Stream[UserID]
 streams.From2(maps.All(byID))      // Stream[Entry[UserID, User]]
 streams.From(tree.All())           // Stream[User]
 ```
 
+`FromSlice(users)` равнозначен `From(slices.Values(users))`. Поток хранит срез без копирования. Если изменить элемент исходного массива до следующего обхода, поток увидит новое значение.
+
 Если `Team.Members` возвращает `iter.Seq[User]`, а `lookupUser` — `(User, bool)`, цепочки выглядят так:
 
 ```go
-members := streams.From(slices.Values(teams)).FlatMap(Team.Members)
+members := streams.FromSlice(teams).FlatMap(Team.Members)
 active := members.Filter(User.IsActive)
 
 admin, ok := active.Find(User.IsAdmin)
@@ -181,14 +183,16 @@ allVerified := active.All(User.IsVerified)
 count := active.Count()
 page := active.Skip(20).Take(10).Collect()
 
-emails := streams.From(slices.Values(ids)).FilterMap(lookupUser).Map(User.Email).Collect()
-cents := streams.From(slices.Values(orders)).Fold(0, func(sum int, o Order) int {
+emails := streams.FromSlice(ids).FilterMap(lookupUser).Map(User.Email).Collect()
+cents := streams.FromSlice(orders).Fold(0, func(sum int, o Order) int {
 	return sum + o.Cents
 })
 ```
 
+`Any` завершает обход при первом совпадении. Если совпадений нет или поток пуст, он возвращает `false`.
+
 ```go
-byTeam := streams.From(slices.Values(users)).
+byTeam := streams.FromSlice(users).
 	Filter(User.IsActive).
 	DistinctBy(User.ID).
 	SortedBy(User.Name).
@@ -197,8 +201,16 @@ byTeam := streams.From(slices.Values(users)).
 
 `DistinctBy` оставляет первого активного пользователя с каждым ID. `SortedBy` при обходе читает весь поток и сортирует по возрастанию, сохраняя порядок при равных именах. `GroupBy` сохраняет этот порядок внутри каждой команды.
 
+Если нужен готовый срез, используй `CollectSortedBy`. Метод вычисляет ключ один раз для каждого элемента в порядке обхода и сохраняет ключи в отдельном срезе. Это особенно полезно для дорогих вычислений. При равных ключах элементы сохраняют исходный порядок. Метод оставляет входной срез без изменений и возвращает `nil` для пустого потока.
+
 ```go
-paid := streams.From(slices.Values(orders)).Filter(Order.IsPaid)
+routes := streams.FromSlice(endpoints).
+	Filter(eligible).
+	CollectSortedBy(endpointIdentity)
+```
+
+```go
+paid := streams.FromSlice(orders).Filter(Order.IsPaid)
 cheapest, ok := paid.MinBy(Order.Amount)
 largest, ok := paid.MaxBy(Order.Amount)
 counts := paid.CountBy(Order.CustomerID)
