@@ -2,8 +2,16 @@
 
 Ленивые цепочки для стандартных итераторов и конвейеры на каналах для Go 1.27+.
 
+```sh
+go get github.com/dkoshenkov/streams/v2@v2.0.0
+```
+
 ```go
-emails := streams.From(slices.Values(users)).
+import "github.com/dkoshenkov/streams/v2"
+```
+
+```go
+emails := streams.FromSlice(users).
 	Filter(User.IsActive).
 	Map(User.Email).
 	Take(10)
@@ -14,6 +22,45 @@ for email := range emails {
 ```
 
 Как только первый пользователь проходит `Filter`, `Map` передаёт его адрес в тело цикла. Источник продолжает обход после обработки адреса. `Take(10)` останавливает обход после десятого адреса, а `break` позволяет остановиться раньше. Если нужен срез, вызови `emails.Collect()`.
+
+## Размер результата и выделение памяти
+
+`Stream[T]` передаёт значение и `SizeHint`. Границы показывают, сколько элементов осталось **после текущего** при полном обходе. `Lower` — гарантированный минимум, `Upper` — максимум. Значение `Upper == -1` означает, что максимум неизвестен.
+
+```go
+s := streams.FromSlice([]int{10, 20, 30, 40}).
+	Filter(func(v int) bool { return v%20 == 0 })
+
+for v, hint := range s {
+	fmt.Println(v, hint.Lower, hint.Upper)
+}
+// 20 0 2
+// 40 0 0
+```
+
+`FromSlice` знает точный размер. `Map` сохраняет обе границы, `Filter` обнуляет минимум, `Take` ограничивает обе границы оставшимся лимитом. У `From`, `From2` и `FlatMap` длина неизвестна. После сортировки длина снова известна. При параллельной обработке с выдачей по готовности исходная позиция теряет смысл, поэтому `ParallelMapUnordered` с несколькими работниками передаёт неизвестный размер.
+
+```go
+emails := streams.FromSlice(users).Map(User.Email).Collect()
+active := streams.FromSlice(users).Filter(User.IsActive).CollectUpper()
+```
+
+Оба метода делают один проход и возвращают `nil` для пустого потока. При первом значении `Collect()` резервирует место для него и гарантированного остатка. Эту стратегию использует и `CollectSortedBy`. Метод `CollectUpper()` выбирает верхнюю границу, если она известна на первом значении. Иначе он работает как `Collect()`.
+
+Используй `CollectUpper()`, когда фильтр обычно пропускает большую часть входа и верхняя граница разумна. Если из миллиона записей проходит только первая, метод зарезервирует место для миллиона. Для редких совпадений подходит `Collect()`.
+
+### Переход с v1.1.0
+
+Замени путь импорта `github.com/dkoshenkov/streams` на `github.com/dkoshenkov/streams/v2` и выполни `go mod tidy`. Имя пакета `streams` осталось прежним.
+
+Базовый тип `Stream[T]` изменился с `iter.Seq[T]` на `iter.Seq2[T, SizeHint]`. Цикл `for v := range s` и цепочки методов работают как раньше. Для функций, принимающих `iter.Seq[T]`, замени преобразование `iter.Seq[T](s)` на `s.Seq()`. Если `yield` имеет тип `func(T) bool`, замени `s(yield)` на `s.Seq()(yield)`. Для собственного источника с одним значением используй `streams.From(seq)`.
+
+```go
+var values iter.Seq[int] = s.Seq()
+for v := range values {
+	fmt.Println(v)
+}
+```
 
 ## Конвейеры на каналах
 
@@ -58,7 +105,7 @@ streams.NewParallelPipe().
 ## Типизированный Pipeline
 
 ```go
-emails := streams.From(slices.Values(users)).
+emails := streams.FromSlice(users).
 	Pipeline().
 	Filter(User.IsActive).
 	Async().
@@ -105,7 +152,7 @@ func activeEmails(in streams.Pipeline[User]) streams.Pipeline[string] {
 ```
 
 ```go
-emails := streams.From(slices.Values(ids)).
+emails := streams.FromSlice(ids).
 	Pipeline().
 	Map(loadUser).
 	AddStage(streams.Plain(activeEmails)).
@@ -128,7 +175,7 @@ loadUsers := func(ctx context.Context, in streams.Pipeline[int]) streams.Pipelin
 loadCtx, stopLoad := context.WithTimeout(ctx, 5*time.Second)
 defer stopLoad()
 
-emails := streams.From(slices.Values(ids)).
+emails := streams.FromSlice(ids).
 	Pipeline().
 	AddStage(loadUsers, loadCtx).
 	Async().
@@ -151,7 +198,7 @@ emails := streams.From(slices.Values(ids)).
 `TryMap` выдаёт `Result[T]` с полями `Value` и `Err` для каждого вызова. Чтобы обработать весь вход, обойди `Seq(ctx)` и проверь `Err` у каждого результата.
 
 ```go
-parsed := streams.From(slices.Values(lines)).Pipeline().TryMap(strconv.Atoi)
+parsed := streams.FromSlice(lines).Pipeline().TryMap(strconv.Atoi)
 numbers, err := streams.TryCollect(ctx, parsed)
 ```
 
@@ -162,17 +209,19 @@ numbers, err := streams.TryCollect(ctx, parsed)
 Для среза `users []User`, словаря `byID map[UserID]User` и дерева с методом `All() iter.Seq[User]`:
 
 ```go
-streams.From(slices.Values(users)) // Stream[User]
+streams.FromSlice(users)           // Stream[User]
 streams.From(maps.Values(byID))    // Stream[User]
 streams.From(maps.Keys(byID))      // Stream[UserID]
 streams.From2(maps.All(byID))      // Stream[Entry[UserID, User]]
 streams.From(tree.All())           // Stream[User]
 ```
 
+`FromSlice(users)` обходит те же элементы, что и `From(slices.Values(users))`, и сообщает точный размер. Поток хранит срез без копирования. Если изменить элемент исходного массива до следующего обхода, поток увидит новое значение.
+
 Если `Team.Members` возвращает `iter.Seq[User]`, а `lookupUser` — `(User, bool)`, цепочки выглядят так:
 
 ```go
-members := streams.From(slices.Values(teams)).FlatMap(Team.Members)
+members := streams.FromSlice(teams).FlatMap(Team.Members)
 active := members.Filter(User.IsActive)
 
 admin, ok := active.Find(User.IsAdmin)
@@ -181,14 +230,16 @@ allVerified := active.All(User.IsVerified)
 count := active.Count()
 page := active.Skip(20).Take(10).Collect()
 
-emails := streams.From(slices.Values(ids)).FilterMap(lookupUser).Map(User.Email).Collect()
-cents := streams.From(slices.Values(orders)).Fold(0, func(sum int, o Order) int {
+emails := streams.FromSlice(ids).FilterMap(lookupUser).Map(User.Email).Collect()
+cents := streams.FromSlice(orders).Fold(0, func(sum int, o Order) int {
 	return sum + o.Cents
 })
 ```
 
+`Any` завершает обход при первом совпадении. Если совпадений нет или поток пуст, он возвращает `false`.
+
 ```go
-byTeam := streams.From(slices.Values(users)).
+byTeam := streams.FromSlice(users).
 	Filter(User.IsActive).
 	DistinctBy(User.ID).
 	SortedBy(User.Name).
@@ -197,8 +248,16 @@ byTeam := streams.From(slices.Values(users)).
 
 `DistinctBy` оставляет первого активного пользователя с каждым ID. `SortedBy` при обходе читает весь поток и сортирует по возрастанию, сохраняя порядок при равных именах. `GroupBy` сохраняет этот порядок внутри каждой команды.
 
+Если нужен готовый срез, используй `CollectSortedBy`. Метод вычисляет ключ один раз для каждого элемента в порядке обхода и сохраняет ключи в отдельном срезе. Это особенно полезно для дорогих вычислений. При равных ключах элементы сохраняют исходный порядок. Метод оставляет входной срез без изменений и возвращает `nil` для пустого потока.
+
 ```go
-paid := streams.From(slices.Values(orders)).Filter(Order.IsPaid)
+routes := streams.FromSlice(endpoints).
+	Filter(eligible).
+	CollectSortedBy(endpointIdentity)
+```
+
+```go
+paid := streams.FromSlice(orders).Filter(Order.IsPaid)
 cheapest, ok := paid.MinBy(Order.Amount)
 largest, ok := paid.MaxBy(Order.Amount)
 counts := paid.CountBy(Order.CustomerID)

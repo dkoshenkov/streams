@@ -52,7 +52,7 @@ func WithContext[In, Out any](local context.Context, stage Stage[In, Out]) Stage
 
 func (p Pipeline[T]) withContext(local context.Context) Pipeline[T] {
 	return Pipeline[T]{build: func(parent context.Context) Stream[T] {
-		return func(yield func(T) bool) {
+		return func(yield func(T, SizeHint) bool) {
 			if local.Err() != nil || parent.Err() != nil {
 				return
 			}
@@ -70,9 +70,9 @@ func (p Pipeline[T]) withContext(local context.Context) Pipeline[T] {
 				}
 			})
 			defer stop()
-			p.Seq(ctx)(func(v T) bool {
+			p.Seq(ctx)(func(v T, hint SizeHint) bool {
 				// AfterFunc is asynchronous, even when yield itself cancels local.
-				return local.Err() == nil && yield(v) && local.Err() == nil
+				return local.Err() == nil && yield(v, SizeHint{Upper: hint.Upper}) && local.Err() == nil
 			})
 		}
 	}}
@@ -81,7 +81,8 @@ func (p Pipeline[T]) withContext(local context.Context) Pipeline[T] {
 // Pipeline starts a pipeline from s. Use FromContext for sources that need
 // cancellation while waiting to yield a value.
 func (s Stream[T]) Pipeline() Pipeline[T] {
-	return FromContext(func(context.Context) iter.Seq[T] { return iter.Seq[T](s) })
+	source := Pipeline[T]{build: func(context.Context) Stream[T] { return s }}
+	return Pipeline[T]{build: source.Seq}
 }
 
 // FromContext opens a source on each iteration. The source's context is
@@ -98,19 +99,19 @@ func FromContext[T any](open func(context.Context) iter.Seq[T]) Pipeline[T] {
 // Seq returns a stream for the pipeline. Each iteration has its own cancellation
 // scope and waits for its asynchronous stages to exit before returning.
 func (p Pipeline[T]) Seq(ctx context.Context) Stream[T] {
-	return func(yield func(T) bool) {
+	return func(yield func(T, SizeHint) bool) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if ctx.Err() != nil {
 			return
 		}
-		p.build(ctx)(func(v T) (more bool) {
+		p.build(ctx)(func(v T, hint SizeHint) (more bool) {
 			defer func() {
 				if !more {
 					cancel()
 				}
 			}()
-			return ctx.Err() == nil && yield(v)
+			return ctx.Err() == nil && yield(v, hint)
 		})
 	}
 }
@@ -130,13 +131,17 @@ func (p Pipeline[T]) Buffer(n int) Pipeline[T] {
 		panic("streams: negative buffer capacity")
 	}
 	return Pipeline[T]{build: func(parent context.Context) Stream[T] {
-		return func(yield func(T) bool) {
+		return func(yield func(T, SizeHint) bool) {
 			ctx, cancel := context.WithCancel(parent)
 			if ctx.Err() != nil {
 				cancel()
 				return
 			}
-			values := make(chan T, n)
+			type item struct {
+				value T
+				hint  SizeHint
+			}
+			values := make(chan item, n)
 			var producerPanic any
 			producerReturned := false
 			go func() {
@@ -144,14 +149,14 @@ func (p Pipeline[T]) Buffer(n int) Pipeline[T] {
 					producerPanic = recover()
 					close(values)
 				}()
-				p.build(ctx)(func(v T) bool {
+				p.build(ctx)(func(v T, hint SizeHint) bool {
 					if ctx.Err() != nil {
 						return false
 					}
 					select {
 					case <-ctx.Done():
 						return false
-					case values <- v:
+					case values <- item{v, hint}:
 						return true
 					}
 				})
@@ -176,7 +181,7 @@ func (p Pipeline[T]) Buffer(n int) Pipeline[T] {
 				case <-ctx.Done():
 					break receive
 				case v, ok := <-values:
-					if !ok || ctx.Err() != nil || !yield(v) {
+					if !ok || ctx.Err() != nil || !yield(v.value, v.hint) {
 						break receive
 					}
 				}
@@ -193,9 +198,9 @@ func pipelineOp[T, R any](p Pipeline[T], op func(Stream[T]) Stream[R]) Pipeline[
 }
 
 func stopOnCancel[T any](ctx context.Context, s Stream[T]) Stream[T] {
-	return func(yield func(T) bool) {
+	return func(yield func(T, SizeHint) bool) {
 		if ctx.Err() == nil {
-			s(func(v T) bool { return ctx.Err() == nil && yield(v) })
+			s(func(v T, hint SizeHint) bool { return ctx.Err() == nil && yield(v, hint) })
 		}
 	}
 }
@@ -220,7 +225,7 @@ func (p Pipeline[T]) FilterMap[R any](f func(T) (R, bool)) Pipeline[R] {
 func (p Pipeline[T]) FlatMap[R any](f func(T) iter.Seq[R]) Pipeline[R] {
 	return Pipeline[R]{build: func(ctx context.Context) Stream[R] {
 		return p.build(ctx).FlatMap(func(v T) iter.Seq[R] {
-			return iter.Seq[R](stopOnCancel(ctx, From(f(v))))
+			return stopOnCancel(ctx, From(f(v))).Seq()
 		})
 	}}
 }
@@ -249,7 +254,7 @@ func (p Pipeline[T]) DistinctBy[K comparable](key func(T) K) Pipeline[T] {
 // Each iteration reads the entire input, then computes each key once.
 func (p Pipeline[T]) SortedBy[K cmp.Ordered](key func(T) K) Pipeline[T] {
 	return Pipeline[T]{build: func(ctx context.Context) Stream[T] {
-		return func(yield func(T) bool) {
+		return func(yield func(T, SizeHint) bool) {
 			var items []Entry[K, T]
 			for v := range p.build(ctx) {
 				items = append(items, Entry[K, T]{Value: v})
@@ -267,8 +272,9 @@ func (p Pipeline[T]) SortedBy[K cmp.Ordered](key func(T) K) Pipeline[T] {
 			slices.SortStableFunc(items, func(a, b Entry[K, T]) int {
 				return cmp.Compare(a.Key, b.Key)
 			})
-			for _, item := range items {
-				if ctx.Err() != nil || !yield(item.Value) {
+			for i, item := range items {
+				left := len(items) - i - 1
+				if ctx.Err() != nil || !yield(item.Value, SizeHint{Lower: left, Upper: left}) {
 					return
 				}
 			}
