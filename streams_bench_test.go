@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dkoshenkov/streams"
+	"github.com/dkoshenkov/streams/v2"
 )
 
 // Keep the original Any implementation as a benchmark baseline.
@@ -121,4 +121,47 @@ func benchmarkSort[T any, K cmp.Ordered](b *testing.B, s streams.Stream[T], key 
 	b.Run("CollectSortedBy", func(b *testing.B) {
 		run(b, s.CollectSortedBy[K])
 	})
+}
+
+func BenchmarkCollect(b *testing.B) {
+	items := make([]int, 100)
+	for i := range items {
+		items[i] = i
+	}
+	b.Run("slice", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			streams.FromSlice(items).Collect()
+		}
+	})
+	b.Run("map", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			streams.FromSlice(items).Map(func(v int) int { return v * 2 }).Collect()
+		}
+	})
+	b.Run("take", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			streams.FromSlice(items).Take(20).Collect()
+		}
+	})
+	for _, n := range []int{0, 1, 25, 75} {
+		// Spread n matches across four interleaved groups of 25.
+		keep := func(v int) bool { return v%4*25+v/4 < n }
+		b.Run("filter"+strconv.Itoa(n), func(b *testing.B) {
+			b.Run("Collect", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					streams.FromSlice(items).Filter(keep).Collect()
+				}
+			})
+			b.Run("CollectUpper", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					streams.FromSlice(items).Filter(keep).CollectUpper()
+				}
+			})
+		})
+	}
 }

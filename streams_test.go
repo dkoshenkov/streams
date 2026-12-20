@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/dkoshenkov/streams"
+	"github.com/dkoshenkov/streams/v2"
 )
 
 func TestSources(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dkoshenkov/streams"
+	"github.com/dkoshenkov/streams/v2"
 )
 
 func TestTryMapPolicies(t *testing.T) {

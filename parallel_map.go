@@ -55,7 +55,7 @@ func parallelMapStage[T, R any](p Pipeline[T], n int, ordered bool, bind func(co
 		return Pipeline[R]{build: stage.Seq}
 	}
 	return Pipeline[R]{build: func(parent context.Context) Stream[R] {
-		return func(yield func(R) bool) {
+		return func(yield func(R, SizeHint) bool) {
 			parallelMap(parent, p, n, ordered, bind, yield)
 		}
 	}}
@@ -64,9 +64,10 @@ func parallelMapStage[T, R any](p Pipeline[T], n int, ordered bool, bind func(co
 type indexedValue[T any] struct {
 	slot  int
 	value T
+	hint  SizeHint
 }
 
-func parallelMap[T, R any](parent context.Context, p Pipeline[T], n int, ordered bool, bind func(context.Context) func(T) R, yield func(R) bool) {
+func parallelMap[T, R any](parent context.Context, p Pipeline[T], n int, ordered bool, bind func(context.Context) func(T) R, yield func(R, SizeHint) bool) {
 	ctx, cancel := context.WithCancel(parent)
 	if ctx.Err() != nil {
 		cancel()
@@ -127,13 +128,13 @@ func parallelMap[T, R any](parent context.Context, p Pipeline[T], n int, ordered
 	start(func() {
 		defer close(jobs)
 		slot := 0
-		for v := range p.build(ctx) {
+		for v, hint := range p.build(ctx) {
 			select {
 			case <-ctx.Done():
 				return
 			case inFlight <- struct{}{}:
 			}
-			jobs <- indexedValue[T]{slot: slot, value: v}
+			jobs <- indexedValue[T]{slot: slot, value: v, hint: hint}
 			slot = (slot + 1) % window
 		}
 	})
@@ -155,14 +156,15 @@ func mapWorker[T, R any](ctx context.Context, jobs <-chan indexedValue[T], resul
 			if !ok || ctx.Err() != nil {
 				return
 			}
-			results <- indexedValue[R]{slot: job.slot, value: f(job.value)}
+			results <- indexedValue[R]{slot: job.slot, value: f(job.value), hint: job.hint}
 		}
 	}
 }
 
-func readMappedInOrder[R any](ctx context.Context, results <-chan indexedValue[R], inFlight <-chan struct{}, yield func(R) bool) {
+func readMappedInOrder[R any](ctx context.Context, results <-chan indexedValue[R], inFlight <-chan struct{}, yield func(R, SizeHint) bool) {
 	type resultSlot struct {
 		value R
+		hint  SizeHint
 		ready bool
 	}
 	pending := make([]resultSlot, cap(inFlight))
@@ -175,9 +177,9 @@ func readMappedInOrder[R any](ctx context.Context, results <-chan indexedValue[R
 			if !ok {
 				return
 			}
-			pending[result.slot] = resultSlot{value: result.value, ready: true}
+			pending[result.slot] = resultSlot{value: result.value, hint: result.hint, ready: true}
 			for pending[next].ready {
-				if ctx.Err() != nil || !yield(pending[next].value) {
+				if ctx.Err() != nil || !yield(pending[next].value, pending[next].hint) {
 					return
 				}
 				pending[next] = resultSlot{}
@@ -188,13 +190,14 @@ func readMappedInOrder[R any](ctx context.Context, results <-chan indexedValue[R
 	}
 }
 
-func readMappedAsReady[R any](ctx context.Context, results <-chan indexedValue[R], inFlight <-chan struct{}, yield func(R) bool) {
+func readMappedAsReady[R any](ctx context.Context, results <-chan indexedValue[R], inFlight <-chan struct{}, yield func(R, SizeHint) bool) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case result, ok := <-results:
-			if !ok || ctx.Err() != nil || !yield(result.value) {
+			// Completion order invalidates the input position of each hint.
+			if !ok || ctx.Err() != nil || !yield(result.value, SizeHint{Upper: -1}) {
 				return
 			}
 			<-inFlight

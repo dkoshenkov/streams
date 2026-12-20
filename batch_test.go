@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/dkoshenkov/streams"
+	"github.com/dkoshenkov/streams/v2"
 )
 
 func TestBatchPipeline(t *testing.T) {

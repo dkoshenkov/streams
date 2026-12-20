@@ -7,23 +7,35 @@ func (p Pipeline[T]) Batch[B []T](n int) Pipeline[B] {
 		panic("streams: Batch requires a positive size")
 	}
 	return pipelineOp(p, func(s Stream[T]) Stream[B] {
-		return func(yield func(B) bool) {
+		return func(yield func(B, SizeHint) bool) {
 			var batch B
-			for v := range s {
+			for v, hint := range s {
 				if batch == nil {
 					batch = make(B, 0, n)
 				}
 				batch = append(batch, v)
 				if len(batch) == n {
-					if !yield(batch) {
+					remaining := SizeHint{
+						Lower: batchCount(hint.Lower, n),
+						Upper: batchCount(hint.Upper, n),
+					}
+					if !yield(batch, remaining) {
 						return
 					}
 					batch = nil
 				}
 			}
 			if len(batch) != 0 {
-				yield(batch)
+				yield(batch, SizeHint{})
 			}
 		}
 	})
+}
+
+// batchCount rounds up without overflowing and preserves an unknown upper bound.
+func batchCount(remaining, size int) int {
+	if remaining <= 0 {
+		return remaining
+	}
+	return 1 + (remaining-1)/size
 }

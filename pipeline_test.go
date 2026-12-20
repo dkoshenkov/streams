@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dkoshenkov/streams"
+	"github.com/dkoshenkov/streams/v2"
 )
 
 func evenStrings(in streams.Pipeline[int]) streams.Pipeline[string] {
